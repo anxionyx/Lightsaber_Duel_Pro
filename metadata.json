@@ -1,0 +1,6 @@
+{
+  "name": "Saber Duel 3D",
+  "description": "An immersive 3D lightsaber dueling game featuring Star Wars-inspired combat, AI opponents, and local P2P multiplayer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
