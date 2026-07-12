@@ -7,7 +7,7 @@ export interface GameState {
   winner: 'player' | 'enemy' | null;
 }
 
-export type CombatAction = 'idle' | 'attack' | 'parry' | 'block';
+export type CombatAction = 'idle' | 'attack' | 'parry' | 'block' | 'dash' | 'heavy' | 'force_push' | 'jump';
 
 export interface PlayerData {
   position: THREE.Vector3;

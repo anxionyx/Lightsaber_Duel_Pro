@@ -6,7 +6,7 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { motion, AnimatePresence } from 'motion/react';
-import { Swords, Shield, Zap, Users, Monitor, Info, ArrowLeft, Send } from 'lucide-react';
+import { Swords, Shield, Zap, Users, Monitor, Info, ArrowLeft, Send, ChevronsUp, Flame, Wind } from 'lucide-react';
 import { GameEngine } from './game/GameEngine';
 import { Player } from './game/Player';
 import { BotAI, BotDifficulty } from './game/BotAI';
@@ -24,6 +24,9 @@ export default function App() {
   const [peerId, setPeerId] = useState('');
   const [targetId, setTargetId] = useState('');
   const [status, setStatus] = useState('');
+  
+  // Advanced combat cooldown state for overlay
+  const [cooldowns, setCooldowns] = useState({ dash: 0, heavy: 0, forcePush: 0 });
 
   const containerRef = useRef<HTMLDivElement>(null);
   const engineRef = useRef<GameEngine | null>(null);
@@ -35,6 +38,9 @@ export default function App() {
   const rotationRef = useRef({ yaw: 0, pitch: 0 });
   const touchStartRef = useRef<{ x: number, y: number } | null>(null);
   const isGameOverRef = useRef(false);
+  
+  // Track physical keyboard presses
+  const keysPressedRef = useRef<{ [key: string]: boolean }>({});
 
   useEffect(() => {
     if (mode === 'menu') return;
@@ -124,12 +130,105 @@ export default function App() {
     };
   }, [mode]);
 
+  const getKeyboardDirection = () => {
+    const keys = keysPressedRef.current;
+    const dir = new THREE.Vector3(0, 0, 0);
+    if (keys['w'] || keys['arrowup']) dir.z -= 1;
+    if (keys['s'] || keys['arrowdown']) dir.z += 1;
+    if (keys['a'] || keys['arrowleft']) dir.x -= 1;
+    if (keys['d'] || keys['arrowright']) dir.x += 1;
+    return dir.normalize();
+  };
+
+  // Keyboard & Mouse inputs listener
+  useEffect(() => {
+    if (mode === 'menu') return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      keysPressedRef.current[key] = true;
+
+      if (!playerRef.current || playerRef.current.isStunned) return;
+
+      // Single triggers on keydown
+      if (e.key === ' ' || key === 'space') {
+        e.preventDefault();
+        playerRef.current.jump();
+      }
+      if (key === 'shift') {
+        e.preventDefault();
+        const kbDir = getKeyboardDirection();
+        playerRef.current.dash(kbDir);
+      }
+      if (key === 'q' || key === 'u') {
+        playerRef.current.heavyAttack();
+      }
+      if (key === 'f' || key === 'i') {
+        playerRef.current.forcePush();
+      }
+    };
+
+    const handleKeyUp = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      keysPressedRef.current[key] = false;
+    };
+
+    const handlePointerDown = (e: PointerEvent) => {
+      if (e.target !== containerRef.current) return;
+      if (e.button === 0) {
+        keysPressedRef.current['click_left_simulated'] = true;
+      } else if (e.button === 2) {
+        keysPressedRef.current['click_right_simulated'] = true;
+      }
+    };
+
+    const handlePointerUp = (e: PointerEvent) => {
+      if (e.button === 0) {
+        keysPressedRef.current['click_left_simulated'] = false;
+      } else if (e.button === 2) {
+        keysPressedRef.current['click_right_simulated'] = false;
+      }
+    };
+
+    const handleContextMenu = (e: MouseEvent) => {
+      if (e.target === containerRef.current) {
+        e.preventDefault();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
+    window.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('contextmenu', handleContextMenu);
+
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      window.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('contextmenu', handleContextMenu);
+      keysPressedRef.current = {};
+    };
+  }, [mode]);
+
   const updateGame = (delta: number) => {
     if (!playerRef.current || !enemyRef.current) return;
 
-    // Movement relative to camera
+    // Keyboard movement direction
+    const kbDir = getKeyboardDirection();
+    
+    // Combine keyboard & on-screen joystick
+    let moveX = joystickRef.current.x;
+    let moveZ = joystickRef.current.y;
+    if (kbDir.lengthSq() > 0.01) {
+      moveX = kbDir.x;
+      moveZ = kbDir.z;
+    }
+
+    // Move relative to camera angle
     const cameraRotation = engineRef.current!.getCameraRotation();
-    const moveDir = new THREE.Vector3(joystickRef.current.x, 0, joystickRef.current.y);
+    const moveDir = new THREE.Vector3(moveX, 0, moveZ);
     moveDir.applyAxisAngle(new THREE.Vector3(0, 1, 0), cameraRotation.y);
     
     playerRef.current.move(moveDir, delta);
@@ -145,18 +244,89 @@ export default function App() {
 
     if (aiRef.current) aiRef.current.update(delta);
 
-    // Collision Check (Simplified)
+    // Process continuous Keyboard attacks & blocking
+    if (!playerRef.current.isStunned && !playerRef.current.isDashing && !playerRef.current.isHeavyAttacking && !playerRef.current.isForcePushing) {
+      const keys = keysPressedRef.current;
+      if (keys['j'] || keys['click_left_simulated']) {
+        playerRef.current.action = 'attack';
+      } else if (keys['k'] || keys['click_right_simulated']) {
+        playerRef.current.action = 'block';
+      } else if (playerRef.current.action !== 'jump') {
+        playerRef.current.action = 'idle';
+      }
+    }
+
+    // Advanced Melee & Magic (Force) collision detection
     const dist = playerRef.current.group.position.distanceTo(enemyRef.current.group.position);
     const pAction = playerRef.current.action;
     const eAction = enemyRef.current.action;
 
-    if (dist < 1.5) {
-        if (pAction === 'attack' && eAction !== 'block') {
-            enemyRef.current.health -= 0.8;
+    // 1. Force Push Checks (Hits up to 3.5 units distance)
+    if (dist < 3.5) {
+      // Player triggers Force Push
+      if (playerRef.current.isForcePushing && !playerRef.current.hasDealtForcePush) {
+        playerRef.current.hasDealtForcePush = true;
+        const pushDir = new THREE.Vector3().subVectors(enemyRef.current.group.position, playerRef.current.group.position);
+        pushDir.y = 0;
+        pushDir.normalize();
+        
+        enemyRef.current.group.position.addScaledVector(pushDir, 3.5);
+        enemyRef.current.stun(0.8);
+        enemyRef.current.health -= 6;
+      }
+
+      // Enemy triggers Force Push
+      if (enemyRef.current.isForcePushing && !enemyRef.current.hasDealtForcePush) {
+        enemyRef.current.hasDealtForcePush = true;
+        const pushDir = new THREE.Vector3().subVectors(playerRef.current.group.position, enemyRef.current.group.position);
+        pushDir.y = 0;
+        pushDir.normalize();
+        
+        playerRef.current.group.position.addScaledVector(pushDir, 3.5);
+        playerRef.current.stun(0.8);
+        playerRef.current.health -= 6;
+      }
+    }
+
+    // 2. Melee Range Checks (Hits up to 1.7 units distance)
+    if (dist < 1.7) {
+      // Basic Lightsaber attacks
+      if (pAction === 'attack') {
+        if (eAction !== 'block') {
+          // If player is in air, perform an Air Slash (deals 1.5x damage!)
+          const airMult = playerRef.current.isGrounded ? 1.0 : 1.5;
+          enemyRef.current.health -= 0.8 * playerRef.current.damageMultiplier * airMult;
         }
-        if (eAction === 'attack' && pAction !== 'block') {
-            playerRef.current.health -= 0.8;
+      }
+      if (eAction === 'attack') {
+        if (pAction !== 'block') {
+          const airMult = enemyRef.current.isGrounded ? 1.0 : 1.5;
+          playerRef.current.health -= 0.8 * enemyRef.current.damageMultiplier * airMult;
         }
+      }
+
+      // Heavy Saber strikes (breaks through Blocks and stuns!)
+      if (playerRef.current.isHeavyAttacking && playerRef.current.heavyTimer < 0.45 && !playerRef.current.hasDealtHeavyDamage) {
+        playerRef.current.hasDealtHeavyDamage = true;
+        if (eAction === 'block') {
+          enemyRef.current.stun(1.5); // Breaks blocks and stuns for 1.5 seconds!
+          enemyRef.current.health -= 15 * playerRef.current.damageMultiplier;
+        } else {
+          enemyRef.current.health -= 28 * playerRef.current.damageMultiplier; // Massive raw damage
+          enemyRef.current.stun(0.5); // Mini-stun
+        }
+      }
+
+      if (enemyRef.current.isHeavyAttacking && enemyRef.current.heavyTimer < 0.45 && !enemyRef.current.hasDealtHeavyDamage) {
+        enemyRef.current.hasDealtHeavyDamage = true;
+        if (pAction === 'block') {
+          playerRef.current.stun(1.5);
+          playerRef.current.health -= 15 * enemyRef.current.damageMultiplier;
+        } else {
+          playerRef.current.health -= 28 * enemyRef.current.damageMultiplier;
+          playerRef.current.stun(0.5);
+        }
+      }
     }
 
     const isOver = playerRef.current.health <= 0 || enemyRef.current.health <= 0;
@@ -168,18 +338,27 @@ export default function App() {
       isGameOver: isOver,
     });
 
+    // Save cooldown times to trigger overlays
+    setCooldowns({
+      dash: playerRef.current.dashCooldown,
+      heavy: playerRef.current.heavyCooldown,
+      forcePush: playerRef.current.forcePushCooldown
+    });
+
     if (multiRef.current) {
       multiRef.current.send({
         pos: playerRef.current.group.position,
         action: playerRef.current.action,
         saberActive: true,
-        hit: false, // In a real app we'd send events
+        hit: false,
       });
     }
   };
 
   const setAction = (action: any) => {
-    if (playerRef.current) playerRef.current.action = action;
+    if (playerRef.current && !playerRef.current.isStunned && !playerRef.current.isDashing && !playerRef.current.isHeavyAttacking && !playerRef.current.isForcePushing) {
+      playerRef.current.action = action;
+    }
   };
 
   const toggleSaber = () => {
@@ -323,9 +502,41 @@ export default function App() {
               </div>
 
               {/* Right Action Buttons */}
-              <div className="flex space-x-4 pointer-events-auto">
-                <ActionButton icon={<Shield />} label="BLOCK" onDown={() => setAction('block')} onUp={() => setAction('idle')} />
-                <ActionButton icon={<Swords />} label="ATTACK" onDown={() => setAction('attack')} onUp={() => setAction('idle')} color="bg-cyan-500" />
+              <div className="grid grid-cols-2 gap-2 md:gap-3 pointer-events-auto bg-black/40 p-2 md:p-3 rounded-2xl border border-white/5 backdrop-blur-sm max-w-[170px] md:max-w-[200px]">
+                <ActionButton icon={<Shield size={18} />} label="BLOCK" onDown={() => setAction('block')} onUp={() => setAction('idle')} color="bg-zinc-800 hover:bg-zinc-700 text-white" />
+                <ActionButton icon={<Swords size={18} />} label="ATTACK" onDown={() => setAction('attack')} onUp={() => setAction('idle')} color="bg-cyan-500 hover:bg-cyan-400 text-black shadow-[0_0_15px_rgba(6,182,212,0.4)] animate-pulse" />
+                
+                <ActionButton 
+                  icon={<ChevronsUp size={18} />} 
+                  label="JUMP" 
+                  onDown={() => { if (playerRef.current) playerRef.current.jump(); }} 
+                  color="bg-blue-600 hover:bg-blue-500 text-white" 
+                />
+                <ActionButton 
+                  icon={<Zap size={18} />} 
+                  label="DASH" 
+                  onDown={() => { if (playerRef.current) playerRef.current.dash(getKeyboardDirection()); }} 
+                  color="bg-emerald-600 hover:bg-emerald-500 text-white" 
+                  cooldown={cooldowns.dash}
+                  maxCooldown={2.0}
+                />
+                
+                <ActionButton 
+                  icon={<Flame size={18} />} 
+                  label="HEAVY" 
+                  onDown={() => { if (playerRef.current) playerRef.current.heavyAttack(); }} 
+                  color="bg-amber-600 hover:bg-amber-500 text-white" 
+                  cooldown={cooldowns.heavy}
+                  maxCooldown={4.0}
+                />
+                <ActionButton 
+                  icon={<Wind size={18} />} 
+                  label="FORCE" 
+                  onDown={() => { if (playerRef.current) playerRef.current.forcePush(); }} 
+                  color="bg-indigo-600 hover:bg-indigo-500 text-white" 
+                  cooldown={cooldowns.forcePush}
+                  maxCooldown={5.0}
+                />
               </div>
             </div>
 
@@ -457,16 +668,52 @@ function HealthBar({ label, hp, color, right = false }: { label: string, hp: num
   );
 }
 
-function ActionButton({ icon, label, onDown, onUp, color = "bg-white/10" }: { icon: any, label: string, onDown: () => void, onUp: () => void, color?: string }) {
+function ActionButton({ 
+  icon, 
+  label, 
+  onDown, 
+  onUp, 
+  color = "bg-white/10",
+  cooldown = 0,
+  maxCooldown = 1.0
+}: { 
+  icon: any; 
+  label: string; 
+  onDown: () => void; 
+  onUp?: () => void; 
+  color?: string;
+  cooldown?: number;
+  maxCooldown?: number;
+}) {
+  const isCooldownActive = cooldown > 0;
+  const percentage = isCooldownActive ? (cooldown / maxCooldown) * 100 : 0;
+
   return (
-    <div className="flex flex-col items-center space-y-2">
+    <div className="flex flex-col items-center space-y-1">
       <button 
-        onPointerDown={onDown} onPointerUp={onUp}
-        className={`w-20 h-20 grow-0 shrink-0 ${color} rounded-2xl flex items-center justify-center active:scale-90 transition-transform border border-white/10`}
+        onPointerDown={(e) => {
+          if (isCooldownActive) return;
+          onDown();
+        }} 
+        onPointerUp={onUp}
+        className={`w-12 h-12 md:w-14 md:h-14 shrink-0 ${color} rounded-xl flex items-center justify-center active:scale-95 transition-all border border-white/10 relative overflow-hidden select-none touch-none`}
+        style={{ cursor: isCooldownActive ? 'not-allowed' : 'pointer' }}
       >
-        {icon}
+        {/* Cooldown radial overlay */}
+        {isCooldownActive && (
+          <div className="absolute inset-0 bg-black/80 flex flex-col items-center justify-center font-mono text-[9px] font-black text-red-400 select-none pointer-events-none">
+            {cooldown.toFixed(1)}s
+            <div 
+              className="absolute bottom-0 left-0 h-1 bg-red-500 transition-all duration-75" 
+              style={{ width: `${percentage}%` }}
+            />
+          </div>
+        )}
+        
+        {/* Icon */}
+        <span className={isCooldownActive ? 'opacity-25' : 'opacity-100'}>{icon}</span>
       </button>
-      <span className="text-[10px] font-bold tracking-widest text-white/40">{label}</span>
+      <span className="text-[8px] md:text-[9px] font-black tracking-widest text-white/40 uppercase">{label}</span>
     </div>
   );
 }
